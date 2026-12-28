@@ -1,4 +1,3 @@
-
 name: Build Wi-Fi Scan Cycle APK
 
 on:
@@ -25,7 +24,7 @@ jobs:
 
       - name: Find Android project
         run: |
-          PROJECT_FILE=$(find source -name settings.gradle | head -n 1)
+          PROJECT_FILE=$(find source -name "settings.gradle" -o -name "settings.gradle.kts" | head -n 1)
           if [ -z "$PROJECT_FILE" ]; then
             echo "settings.gradle not found"
             exit 1
@@ -35,64 +34,60 @@ jobs:
       - name: Fix project source
         run: |
           python3 - "$PROJECT_DIR" <<'PY'
-          import sys
           import re
+          import sys
           from pathlib import Path
 
           root = Path(sys.argv[1])
 
-          # Add Shizuku AIDL dependency
           gradle = root / "app/build.gradle"
           s = gradle.read_text()
 
           if "dev.rikka.shizuku:aidl" not in s:
-              s = s.replace(
-                  "dependencies {",
-                  "dependencies {\n    implementation 'dev.rikka.shizuku:aidl:13.1.5'",
-                  1
+              s = re.sub(
+                  r'(dependencies\s*\{)',
+                  r"\1\n    implementation 'dev.rikka.shizuku:aidl:13.1.5'",
+                  s,
+                  count=1,
               )
 
-          if "compileOptions {" not in s:
+          if "compileOptions" not in s:
               s = s.replace(
                   "    defaultConfig {",
                   "    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_17\n        targetCompatibility JavaVersion.VERSION_17\n    }\n\n    defaultConfig {",
-                  1
+                  1,
               )
 
-          if "kotlinOptions {" not in s:
+          if "kotlinOptions" not in s and "compileOptions" in s:
               s = s.replace(
-                  "\ndependencies {",
-                  '\n    kotlinOptions {\n        jvmTarget = "17"\n    }\n\ndependencies {',
-                  1
+                  "    compileOptions {",
+                  '    kotlinOptions {\n        jvmTarget = "17"\n    }\n\n    compileOptions {',
+                  1,
               )
 
           gradle.write_text(s)
 
-          # Replace old Shizuku process implementation
           kt = root / "app/src/main/java/com/example/wifiscancycle/CycleService.kt"
           s = kt.read_text()
 
           if "import moe.shizuku.server.IShizukuService" not in s:
               s = s.replace(
                   "import rikka.shizuku.Shizuku",
-                  "import rikka.shizuku.Shizuku\nimport moe.shizuku.server.IShizukuService"
+                  "import rikka.shizuku.Shizuku\nimport moe.shizuku.server.IShizukuService",
+                  1,
               )
 
           replacement = '''    private fun applyScanSetting(enabled: Boolean): Boolean {
           return try {
               val value = if (enabled) "1" else "0"
-
               val binder = Shizuku.getBinder() ?: return false
-              val service = IShizukuService.Stub.asInterface(binder)
-                  ?: return false
-
-              val process = service.newProcess(
+              val service = IShizukuService.Stub.asInterface(binder) ?: return false
+              val remoteProcess = service.newProcess(
                   arrayOf("sh", "-c", "settings put global wifi_scan_always_enabled $value"),
                   null,
                   null
               )
-
-              process.waitFor() == 0
+              remoteProcess.waitFor() == 0
           } catch (e: Throwable) {
               false
           }
@@ -100,137 +95,8 @@ jobs:
 
       private fun stopCycle'''
 
-          pattern = r'    private fun applyScanSetting\(enabled: Boolean\): Boolean \{.*?\n    \}\n\n    private fun stopCycle'
-
+          pattern = r'    private fun applyScanSetting\(enabled: Boolean\): Boolean \{.*?\n    \}\s*\n\s*private fun stopCycle'
           s, count = re.subn(pattern, replacement, s, count=1, flags=re.S)
-
-          if count != 1:
-              raise SystemExit("applyScanSetting 함수 교체 실패")
-
-          kt.write_text(s)
-          print("Source patch completed")
-          PY
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-
-      - name: Build APK
-        run: gradle -p "$PROJECT_DIR" assembleDebug
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: WiFiScanCycle-APK
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-
-name: Build Wi-Fi Scan Cycle APK
-
-on:
-  workflow_dispatch:
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Java
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Unpack project
-        run: |
-          mkdir -p source
-          unzip -q WiFiScanCycle_AndroidStudio_Project.zip -d source
-
-      - name: Find Android project
-        run: |
-          PROJECT_FILE=$(find source -name settings.gradle | head -n 1)
-          if [ -z "$PROJECT_FILE" ]; then
-            echo "settings.gradle not found"
-            exit 1
-          fi
-          echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> "$GITHUB_ENV"
-
-      - name: Fix project source
-        run: |
-          python3 - "$PROJECT_DIR" <<'PY'
-          import sys
-          import re
-          from pathlib import Path
-
-          root = Path(sys.argv[1])
-
-          # Add Shizuku AIDL dependency
-          gradle = root / "app/build.gradle"
-          s = gradle.read_text()
-
-          if "dev.rikka.shizuku:aidl" not in s:
-              s = s.replace(
-                  "dependencies {",
-                  "dependencies {\n    implementation 'dev.rikka.shizuku:aidl:13.1.5'",
-                  1
-              )
-
-          if "compileOptions {" not in s:
-              s = s.replace(
-                  "    defaultConfig {",
-                  "    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_17\n        targetCompatibility JavaVersion.VERSION_17\n    }\n\n    defaultConfig {",
-                  1
-              )
-
-          if "kotlinOptions {" not in s:
-              s = s.replace(
-                  "\ndependencies {",
-                  '\n    kotlinOptions {\n        jvmTarget = "17"\n    }\n\ndependencies {',
-                  1
-              )
-
-          gradle.write_text(s)
-
-          # Replace old Shizuku process implementation
-          kt = root / "app/src/main/java/com/example/wifiscancycle/CycleService.kt"
-          s = kt.read_text()
-
-          if "import moe.shizuku.server.IShizukuService" not in s:
-              s = s.replace(
-                  "import rikka.shizuku.Shizuku",
-                  "import rikka.shizuku.Shizuku\nimport moe.shizuku.server.IShizukuService"
-              )
-
-          replacement = '''    private fun applyScanSetting(enabled: Boolean): Boolean {
-          return try {
-              val value = if (enabled) "1" else "0"
-
-              val binder = Shizuku.getBinder() ?: return false
-              val service = IShizukuService.Stub.asInterface(binder)
-                  ?: return false
-
-              val process = service.newProcess(
-                  arrayOf("sh", "-c", "settings put global wifi_scan_always_enabled $value"),
-                  null,
-                  null
-              )
-
-              process.waitFor() == 0
-          } catch (e: Throwable) {
-              false
-          }
-      }
-
-      private fun stopCycle'''
-
-          pattern = r'    private fun applyScanSetting\(enabled: Boolean\): Boolean \{.*?\n    \}\n\n    private fun stopCycle'
-
-          s, count = re.subn(pattern, replacement, s, count=1, flags=re.S)
-
           if count != 1:
               raise SystemExit("applyScanSetting 함수 교체 실패")
 
