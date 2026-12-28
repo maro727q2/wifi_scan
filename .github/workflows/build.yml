@@ -1,75 +1,30 @@
 
-name: Build Wi-Fi Scan Cycle APK
-
-on:
-  workflow_dispatch:
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Java
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Unpack project
+      - name: Fix Shizuku newProcess access
         run: |
-          mkdir -p source
-          unzip -q WiFiScanCycle_AndroidStudio_Project.zip -d source
-
-      - name: Find Android project
-        run: |
-          PROJECT_FILE=$(find source -name settings.gradle | head -n 1)
-          if [ -z "$PROJECT_FILE" ]; then
-            echo "settings.gradle not found"
-            find source -maxdepth 5 -type f
-            exit 1
-          fi
-          echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> "$GITHUB_ENV"
-
-      - name: Fix Java and Kotlin JVM targets
-        run: |
-          BUILD_FILE=$(find "$PROJECT_DIR" -path '*/app/build.gradle' -o -path '*/app/build.gradle.kts' | head -n 1)
-          if [ -z "$BUILD_FILE" ]; then
-            echo "app/build.gradle not found"
-            exit 1
-          fi
-          python3 - "$BUILD_FILE" <<'PY'
+          python3 - "$PROJECT_DIR/app/src/main/java/com/example/wifiscancycle/CycleService.kt" <<'PY'
           import sys
           from pathlib import Path
+
           p = Path(sys.argv[1])
           s = p.read_text()
-          if 'compileOptions {' not in s:
-              s = s.replace(
-                  '    defaultConfig {',
-                  '    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_17\n        targetCompatibility JavaVersion.VERSION_17\n    }\n\n    defaultConfig {'
-              )
-          if 'kotlinOptions {' not in s:
-              s = s.replace(
-                  '\n}\n\ndependencies {',
-                  '\n    kotlinOptions {\n        jvmTarget = "17"\n    }\n}\n\ndependencies {'
-              )
+
+          old = "Shizuku.newProcess("
+          if old not in s:
+              print("newProcess 호출 부분을 찾지 못했습니다.")
+              sys.exit(1)
+
+          s = s.replace(
+              "Shizuku.newProcess(",
+              """Shizuku::class.java.getDeclaredMethod(
+                      "newProcess",
+                      Array<String>::class.java,
+                      Array<String>::class.java,
+                      String::class.java
+                  ).apply { isAccessible = true }.invoke(
+                      null,""",
+              1
+          )
+
           p.write_text(s)
-          print("Updated:", p)
+          print("Shizuku 호출 부분 수정 완료")
           PY
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-
-      - name: Build APK
-        run: gradle -p "$PROJECT_DIR" assembleDebug
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: WiFiScanCycle-APK
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
