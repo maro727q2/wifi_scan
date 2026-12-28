@@ -1,8 +1,47 @@
+name: Build Wi-Fi Scan Cycle APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Unpack project
+        run: |
+          mkdir -p source
+          unzip -q WiFiScanCycle_AndroidStudio_Project.zip -d source
+
       - name: Find Android project
         run: |
-          find source -name settings.gradle -print
-          PROJECT_DIR=$(dirname "$(find source -name settings.gradle | head -n 1)")
-          echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
+          PROJECT_FILE=$(find source -name settings.gradle | head -n 1)
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "settings.gradle not found"
+            find source -maxdepth 4 -type f
+            exit 1
+          fi
+          echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> "$GITHUB_ENV"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
 
       - name: Build APK
         run: gradle -p "$PROJECT_DIR" assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: WiFiScanCycle-APK
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
