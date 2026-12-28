@@ -7,6 +7,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -31,51 +32,83 @@ jobs:
           fi
           echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> "$GITHUB_ENV"
 
-      - name: Fix Java and Kotlin JVM targets
+      - name: Fix project source
         run: |
-          BUILD_FILE="$PROJECT_DIR/app/build.gradle"
-          python3 - "$BUILD_FILE" <<'PY'
+          python3 - "$PROJECT_DIR" <<'PY'
           import sys
+          import re
           from pathlib import Path
-          p = Path(sys.argv[1])
-          s = p.read_text()
-          if 'compileOptions {' not in s:
-              s = s.replace(
-                  '    defaultConfig {',
-                  '    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_17\n        targetCompatibility JavaVersion.VERSION_17\n    }\n\n    defaultConfig {'
-              )
-          if 'kotlinOptions {' not in s:
-              s = s.replace(
-                  '\n}\n\ndependencies {',
-                  '\n    kotlinOptions {\n        jvmTarget = "17"\n    }\n}\n\ndependencies {'
-              )
-          p.write_text(s)
-          PY
 
-      - name: Fix Shizuku newProcess access
-        run: |
-          python3 - "$PROJECT_DIR/app/src/main/java/com/example/wifiscancycle/CycleService.kt" <<'PY'
-          import sys
-          from pathlib import Path
-          p = Path(sys.argv[1])
-          s = p.read_text()
-          old = "Shizuku.newProcess("
-          if old not in s:
-              print("newProcess 호출 부분을 찾지 못했습니다.")
-              sys.exit(1)
-          s = s.replace(
-              old,
-              """Shizuku::class.java.getDeclaredMethod(
-                      "newProcess",
-                      Array<String>::class.java,
-                      Array<String>::class.java,
-                      String::class.java
-                  ).apply { isAccessible = true }.invoke(
-                      null,""",
-              1
-          )
-          p.write_text(s)
-          print("Shizuku 호출 부분 수정 완료")
+          root = Path(sys.argv[1])
+
+          # Add Shizuku AIDL dependency
+          gradle = root / "app/build.gradle"
+          s = gradle.read_text()
+
+          if "dev.rikka.shizuku:aidl" not in s:
+              s = s.replace(
+                  "dependencies {",
+                  "dependencies {\n    implementation 'dev.rikka.shizuku:aidl:13.1.5'",
+                  1
+              )
+
+          if "compileOptions {" not in s:
+              s = s.replace(
+                  "    defaultConfig {",
+                  "    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_17\n        targetCompatibility JavaVersion.VERSION_17\n    }\n\n    defaultConfig {",
+                  1
+              )
+
+          if "kotlinOptions {" not in s:
+              s = s.replace(
+                  "\ndependencies {",
+                  '\n    kotlinOptions {\n        jvmTarget = "17"\n    }\n\ndependencies {',
+                  1
+              )
+
+          gradle.write_text(s)
+
+          # Replace old Shizuku process implementation
+          kt = root / "app/src/main/java/com/example/wifiscancycle/CycleService.kt"
+          s = kt.read_text()
+
+          if "import moe.shizuku.server.IShizukuService" not in s:
+              s = s.replace(
+                  "import rikka.shizuku.Shizuku",
+                  "import rikka.shizuku.Shizuku\nimport moe.shizuku.server.IShizukuService"
+              )
+
+          replacement = '''    private fun applyScanSetting(enabled: Boolean): Boolean {
+          return try {
+              val value = if (enabled) "1" else "0"
+
+              val binder = Shizuku.getBinder() ?: return false
+              val service = IShizukuService.Stub.asInterface(binder)
+                  ?: return false
+
+              val process = service.newProcess(
+                  arrayOf("sh", "-c", "settings put global wifi_scan_always_enabled $value"),
+                  null,
+                  null
+              )
+
+              process.waitFor() == 0
+          } catch (e: Throwable) {
+              false
+          }
+      }
+
+      private fun stopCycle'''
+
+          pattern = r'    private fun applyScanSetting\(enabled: Boolean\): Boolean \{.*?\n    \}\n\n    private fun stopCycle'
+
+          s, count = re.subn(pattern, replacement, s, count=1, flags=re.S)
+
+          if count != 1:
+              raise SystemExit("applyScanSetting 함수 교체 실패")
+
+          kt.write_text(s)
+          print("Source patch completed")
           PY
 
       - name: Set up Gradle
